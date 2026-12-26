@@ -10,28 +10,42 @@ fn agent(name: &str) -> AgentId {
     AgentId(name.into())
 }
 
-fn future_event(engine: &mut Engine, kind: EventKind, quorum: usize, attendees: Vec<&str>) -> TMinusEvent {
-    engine.schedule_event(
-        kind,
-        Utc::now() + Duration::minutes(10),
-        Duration::minutes(5),
-        agent("organizer"),
-        attendees.into_iter().map(agent).collect(),
-        quorum,
-        serde_json::json!({}),
-    ).unwrap()
+fn future_event(
+    engine: &mut Engine,
+    kind: EventKind,
+    quorum: usize,
+    attendees: Vec<&str>,
+) -> TMinusEvent {
+    engine
+        .schedule_event(
+            kind,
+            Utc::now() + Duration::minutes(10),
+            Duration::minutes(5),
+            agent("organizer"),
+            attendees.into_iter().map(agent).collect(),
+            quorum,
+            serde_json::json!({}),
+        )
+        .unwrap()
 }
 
-fn past_event(engine: &mut Engine, kind: EventKind, quorum: usize, attendees: Vec<&str>) -> TMinusEvent {
-    engine.schedule_event(
-        kind,
-        Utc::now() - Duration::minutes(10),
-        Duration::minutes(5),
-        agent("organizer"),
-        attendees.into_iter().map(agent).collect(),
-        quorum,
-        serde_json::json!({}),
-    ).unwrap()
+fn past_event(
+    engine: &mut Engine,
+    kind: EventKind,
+    quorum: usize,
+    attendees: Vec<&str>,
+) -> TMinusEvent {
+    engine
+        .schedule_event(
+            kind,
+            Utc::now() - Duration::minutes(10),
+            Duration::minutes(5),
+            agent("organizer"),
+            attendees.into_iter().map(agent).collect(),
+            quorum,
+            serde_json::json!({}),
+        )
+        .unwrap()
 }
 
 // ── Event creation ────────────────────────────────────────────
@@ -39,16 +53,30 @@ fn past_event(engine: &mut Engine, kind: EventKind, quorum: usize, attendees: Ve
 #[test]
 fn test_event_creation() {
     let mut engine = make_engine();
-    let event = future_event(&mut engine, EventKind::Meeting, 2, vec!["alice", "bob", "carol"]);
+    let event = future_event(
+        &mut engine,
+        EventKind::Meeting,
+        2,
+        vec!["alice", "bob", "carol"],
+    );
     assert_eq!(event.attendees.len(), 3);
     assert_eq!(event.quorum, 2);
-    assert!(event.attendees.iter().all(|(_, s)| matches!(s, ResponseStatus::Pending)));
+    assert!(event
+        .attendees
+        .iter()
+        .all(|(_, s)| matches!(s, ResponseStatus::Pending)));
 }
 
 #[test]
 fn test_event_kinds() {
     let mut engine = make_engine();
-    let kinds = vec![EventKind::Meeting, EventKind::Checkpoint, EventKind::Review, EventKind::Deploy, EventKind::Custom("launch".into())];
+    let kinds = vec![
+        EventKind::Meeting,
+        EventKind::Checkpoint,
+        EventKind::Review,
+        EventKind::Deploy,
+        EventKind::Custom("launch".into()),
+    ];
     for kind in kinds {
         let event = future_event(&mut engine, kind.clone(), 1, vec!["a"]);
         assert_eq!(event.kind, kind);
@@ -59,15 +87,17 @@ fn test_event_kinds() {
 fn test_event_fire_time() {
     let mut engine = make_engine();
     let scheduled = Utc::now() + Duration::minutes(10);
-    let event = engine.schedule_event(
-        EventKind::Meeting,
-        scheduled,
-        Duration::minutes(5),
-        agent("org"),
-        vec![agent("a")],
-        1,
-        serde_json::json!({}),
-    ).unwrap();
+    let event = engine
+        .schedule_event(
+            EventKind::Meeting,
+            scheduled,
+            Duration::minutes(5),
+            agent("org"),
+            vec![agent("a")],
+            1,
+            serde_json::json!({}),
+        )
+        .unwrap();
     assert_eq!(event.fire_time(), scheduled - Duration::minutes(5));
 }
 
@@ -113,8 +143,13 @@ fn test_confirm_nonexistent_event() {
 fn test_defer_attendee() {
     let mut engine = make_engine();
     let event = future_event(&mut engine, EventKind::Review, 1, vec!["alice"]);
-    let updated = engine.defer(event.id, &agent("alice"), Duration::minutes(5)).unwrap();
-    assert!(matches!(updated.attendees[0].1, ResponseStatus::Deferred(_)));
+    let updated = engine
+        .defer(event.id, &agent("alice"), Duration::minutes(5))
+        .unwrap();
+    assert!(matches!(
+        updated.attendees[0].1,
+        ResponseStatus::Deferred(_)
+    ));
 }
 
 #[test]
@@ -122,13 +157,18 @@ fn test_deferral_cascade_extends_t_minus() {
     let mut engine = make_engine();
     let event = past_event(&mut engine, EventKind::Deploy, 2, vec!["alice", "bob"]);
     let original_fire_time = event.fire_time();
-    engine.defer(event.id, &agent("alice"), Duration::minutes(10)).unwrap();
+    engine
+        .defer(event.id, &agent("alice"), Duration::minutes(10))
+        .unwrap();
 
     let result = engine.apply_deferral_cascade(event.id).unwrap().unwrap();
     // A delay moves the event later.
     assert!(result.fire_time() > original_fire_time);
     // Deferred attendees reset to pending
-    assert!(result.attendees.iter().all(|(_, s)| matches!(s, ResponseStatus::Pending)));
+    assert!(result
+        .attendees
+        .iter()
+        .all(|(_, s)| matches!(s, ResponseStatus::Pending)));
 }
 
 // ── Tick / Missed ─────────────────────────────────────────────
@@ -156,7 +196,9 @@ fn test_tick_marks_missed() {
 fn test_tick_with_deferred_gives_more_time() {
     let mut engine = make_engine();
     let event = past_event(&mut engine, EventKind::Review, 1, vec!["alice"]);
-    engine.defer(event.id, &agent("alice"), Duration::minutes(5)).unwrap();
+    engine
+        .defer(event.id, &agent("alice"), Duration::minutes(5))
+        .unwrap();
     let result = engine.tick(Utc::now()).unwrap();
     // Should not be missed or fired — deferred gives more time
     assert!(!result.fired.contains(&event.id));
@@ -193,7 +235,11 @@ fn test_mark_missed_pending() {
     engine.mark_missed(event.id).unwrap();
     let loaded = engine.get_event(event.id).unwrap().unwrap();
     assert_eq!(loaded.confirmed_count(), 1);
-    let missed_count = loaded.attendees.iter().filter(|(_, s)| matches!(s, ResponseStatus::Missed)).count();
+    let missed_count = loaded
+        .attendees
+        .iter()
+        .filter(|(_, s)| matches!(s, ResponseStatus::Missed))
+        .count();
     assert_eq!(missed_count, 1);
 }
 
@@ -338,7 +384,12 @@ fn test_quorum_zero_always_met() {
 #[test]
 fn test_quorum_equal_to_attendees() {
     let mut engine = make_engine();
-    let event = past_event(&mut engine, EventKind::Meeting, 3, vec!["alice", "bob", "carol"]);
+    let event = past_event(
+        &mut engine,
+        EventKind::Meeting,
+        3,
+        vec!["alice", "bob", "carol"],
+    );
     engine.confirm(event.id, &agent("alice")).unwrap();
     engine.confirm(event.id, &agent("bob")).unwrap();
     assert!(!engine.get_event(event.id).unwrap().unwrap().has_quorum());
@@ -352,7 +403,10 @@ fn test_quorum_equal_to_attendees() {
 fn test_event_kind_from_str() {
     assert_eq!("meeting".parse::<EventKind>().unwrap(), EventKind::Meeting);
     assert_eq!("REVIEW".parse::<EventKind>().unwrap(), EventKind::Review);
-    assert_eq!("custom_name".parse::<EventKind>().unwrap(), EventKind::Custom("custom_name".into()));
+    assert_eq!(
+        "custom_name".parse::<EventKind>().unwrap(),
+        EventKind::Custom("custom_name".into())
+    );
 }
 
 // ── Status display ────────────────────────────────────────────

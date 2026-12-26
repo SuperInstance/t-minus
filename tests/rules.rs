@@ -94,7 +94,8 @@ fn impossible_events_are_refused() {
 #[test]
 fn a_campaign_with_an_unknown_dependency_is_an_error_not_a_panic() {
     let mut c = Campaign::new("c".into());
-    c.dependencies.push((uuid::Uuid::new_v4(), uuid::Uuid::new_v4()));
+    c.dependencies
+        .push((uuid::Uuid::new_v4(), uuid::Uuid::new_v4()));
     assert!(c.execution_order().is_err());
     let mut e = Engine::in_memory().unwrap();
     let c = e.create_campaign("c".into()).unwrap();

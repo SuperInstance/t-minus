@@ -67,15 +67,37 @@ pub fn load_events(conn: &Connection) -> Result<Vec<TMinusEvent>, TMinusError> {
         let quorum: usize = row.get(5)?;
         let payload_str: String = row.get(6)?;
         let attendees_str: String = row.get(7)?;
-        Ok((id_str, kind_str, scheduled_str, t_minus_secs, organizer_str, quorum, payload_str, attendees_str))
+        Ok((
+            id_str,
+            kind_str,
+            scheduled_str,
+            t_minus_secs,
+            organizer_str,
+            quorum,
+            payload_str,
+            attendees_str,
+        ))
     })?;
 
     let mut events = Vec::new();
     for row in rows {
-        let (id_str, kind_str, scheduled_str, t_minus_secs, organizer_str, quorum, payload_str, attendees_str) = row?;
-        let id: Uuid = id_str.parse().map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
+        let (
+            id_str,
+            kind_str,
+            scheduled_str,
+            t_minus_secs,
+            organizer_str,
+            quorum,
+            payload_str,
+            attendees_str,
+        ) = row?;
+        let id: Uuid = id_str
+            .parse()
+            .map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
         let kind: EventKind = kind_str.parse().map_err(TMinusError::InvalidInput)?;
-        let scheduled_at: DateTime<Utc> = scheduled_str.parse().map_err(|e| TMinusError::InvalidInput(format!("bad datetime: {e}")))?;
+        let scheduled_at: DateTime<Utc> = scheduled_str
+            .parse()
+            .map_err(|e| TMinusError::InvalidInput(format!("bad datetime: {e}")))?;
         let t_minus = Duration::try_seconds(t_minus_secs)
             .filter(|d| scheduled_at.checked_sub_signed(*d).is_some())
             .ok_or_else(|| TMinusError::InvalidInput(format!("bad t_minus: {t_minus_secs}")))?;
@@ -84,7 +106,14 @@ pub fn load_events(conn: &Connection) -> Result<Vec<TMinusEvent>, TMinusError> {
         let attendees: Vec<(AgentId, ResponseStatus)> = serde_json::from_str(&attendees_str)?;
 
         events.push(TMinusEvent {
-            id, kind, scheduled_at, t_minus, organizer, attendees, quorum, payload,
+            id,
+            kind,
+            scheduled_at,
+            t_minus,
+            organizer,
+            attendees,
+            quorum,
+            payload,
         });
     }
     Ok(events)
@@ -102,7 +131,12 @@ pub fn insert_campaign(conn: &Connection, campaign: &Campaign) -> Result<(), TMi
     let deps_json = serde_json::to_string(&campaign.dependencies)?;
     conn.execute(
         "INSERT OR REPLACE INTO campaigns (id, name, events, dependencies) VALUES (?1, ?2, ?3, ?4)",
-        params![campaign.id.to_string(), campaign.name, events_json, deps_json],
+        params![
+            campaign.id.to_string(),
+            campaign.name,
+            events_json,
+            deps_json
+        ],
     )?;
     Ok(())
 }
@@ -121,10 +155,17 @@ pub fn load_campaigns(conn: &Connection) -> Result<Vec<Campaign>, TMinusError> {
     let mut campaigns = Vec::new();
     for row in rows {
         let (id_str, name, events_str, deps_str) = row?;
-        let id: Uuid = id_str.parse().map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
+        let id: Uuid = id_str
+            .parse()
+            .map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
         let events: Vec<Uuid> = serde_json::from_str(&events_str)?;
         let dependencies: Vec<(Uuid, Uuid)> = serde_json::from_str(&deps_str)?;
-        campaigns.push(Campaign { id, name, events, dependencies });
+        campaigns.push(Campaign {
+            id,
+            name,
+            events,
+            dependencies,
+        });
     }
     Ok(campaigns)
 }

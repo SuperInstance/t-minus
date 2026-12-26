@@ -16,7 +16,7 @@ impl Engine {
     pub fn new(db_path: &Path) -> Result<Self, TMinusError> {
         let conn = db::init_db(db_path)?;
         Ok(Engine { conn })
-        }
+    }
 
     /// Create an in-memory engine (for testing).
     pub fn in_memory() -> Result<Self, TMinusError> {
@@ -45,7 +45,9 @@ impl Engine {
         }
         let distinct: HashSet<&str> = attendees.iter().map(|a| a.0.as_str()).collect();
         if distinct.len() != attendees.len() {
-            return Err(TMinusError::InvalidInput("an attendee is listed twice".into()));
+            return Err(TMinusError::InvalidInput(
+                "an attendee is listed twice".into(),
+            ));
         }
         if quorum > attendees.len() {
             return Err(TMinusError::InvalidInput(format!(
@@ -59,7 +61,10 @@ impl Engine {
             scheduled_at,
             t_minus,
             organizer: organizer.clone(),
-            attendees: attendees.into_iter().map(|a| (a, ResponseStatus::Pending)).collect(),
+            attendees: attendees
+                .into_iter()
+                .map(|a| (a, ResponseStatus::Pending))
+                .collect(),
             quorum,
             payload,
         };
@@ -223,7 +228,9 @@ impl Engine {
     pub fn campaign_execution_order(&self, campaign_id: Uuid) -> Result<Vec<Uuid>, TMinusError> {
         let campaign = db::load_campaign(&self.conn, campaign_id)?
             .ok_or(TMinusError::CampaignNotFound(campaign_id))?;
-        campaign.execution_order().map_err(TMinusError::DependencyCycle)
+        campaign
+            .execution_order()
+            .map_err(TMinusError::DependencyCycle)
     }
 
     /// List all campaigns.
