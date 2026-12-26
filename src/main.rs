@@ -85,27 +85,31 @@ fn parse_duration(s: &str) -> Result<Duration, String> {
     let s = s.trim();
     if s.ends_with('s') {
         let secs: i64 = s.trim_end_matches('s').parse().map_err(|_| format!("invalid seconds: {s}"))?;
-        Ok(Duration::seconds(secs))
+        Duration::try_seconds(secs).ok_or_else(|| format!("too long: {s}"))
     } else if s.ends_with('m') {
         let mins: i64 = s.trim_end_matches('m').parse().map_err(|_| format!("invalid minutes: {s}"))?;
-        Ok(Duration::minutes(mins))
+        Duration::try_minutes(mins).ok_or_else(|| format!("too long: {s}"))
     } else if s.ends_with('h') {
         let hrs: i64 = s.trim_end_matches('h').parse().map_err(|_| format!("invalid hours: {s}"))?;
-        Ok(Duration::hours(hrs))
+        Duration::try_hours(hrs).ok_or_else(|| format!("too long: {s}"))
     } else if s.ends_with('d') {
         let days: i64 = s.trim_end_matches('d').parse().map_err(|_| format!("invalid days: {s}"))?;
-        Ok(Duration::days(days))
+        Duration::try_days(days).ok_or_else(|| format!("too long: {s}"))
     } else {
         // Try as seconds
-        let secs: i64 = s.parse().map_err(|_| format!("invalid duration: {s} (use 60s, 5m, 1h)"))?;
-        Ok(Duration::seconds(secs))
+        let secs: i64 = s
+            .parse()
+            .map_err(|_| format!("invalid duration: {s} (use 60s, 5m, 1h)"))?;
+        Duration::try_seconds(secs).ok_or_else(|| format!("too long: {s}"))
     }
 }
 
 fn parse_time(s: &str) -> Result<DateTime<Utc>, String> {
-    if s.starts_with('+') {
-        let dur = parse_duration(&s[1..])?;
-        Ok(Utc::now() + dur)
+    if let Some(rest) = s.strip_prefix('+') {
+        let dur = parse_duration(rest)?;
+        Utc::now()
+            .checked_add_signed(dur)
+            .ok_or_else(|| format!("time out of range: {s}"))
     } else {
         s.parse::<DateTime<Utc>>().map_err(|e| format!("invalid time '{s}': {e}"))
     }
@@ -199,9 +203,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             CampaignCommands::Add { campaign_id, kind, time } => {
                 let cid = parse_uuid(&campaign_id)?;
+                if engine.get_campaign(cid)?.is_none() {
+                    return Err(t_minus::TMinusError::CampaignNotFound(cid).into());
+                }
                                 let event_kind = kind.parse::<EventKind>().map_err(|e: String| Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)) as Box<dyn std::error::Error>)?;
                 let scheduled_at = parse_time(&time)?;
-                let event = engine.schedule_event(event_kind, scheduled_at, Duration::zero(), AgentId("cli".into()), vec![], 1, serde_json::Value::Null)?;
+                let event = engine.schedule_event(event_kind, scheduled_at, Duration::zero(), AgentId("cli".into()), vec![],
+                    0, serde_json::Value::Null)?;
                 engine.campaign_add_event(cid, event.id)?;
                 println!("✅ Event {} added to campaign {}", event.id, cid);
             }

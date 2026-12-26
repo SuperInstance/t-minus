@@ -16,7 +16,7 @@ fn future_event(engine: &mut Engine, kind: EventKind, quorum: usize, attendees: 
         Utc::now() + Duration::minutes(10),
         Duration::minutes(5),
         agent("organizer"),
-        attendees.into_iter().map(|s| agent(s)).collect(),
+        attendees.into_iter().map(agent).collect(),
         quorum,
         serde_json::json!({}),
     ).unwrap()
@@ -28,7 +28,7 @@ fn past_event(engine: &mut Engine, kind: EventKind, quorum: usize, attendees: Ve
         Utc::now() - Duration::minutes(10),
         Duration::minutes(5),
         agent("organizer"),
-        attendees.into_iter().map(|s| agent(s)).collect(),
+        attendees.into_iter().map(agent).collect(),
         quorum,
         serde_json::json!({}),
     ).unwrap()
@@ -121,11 +121,12 @@ fn test_defer_attendee() {
 fn test_deferral_cascade_extends_t_minus() {
     let mut engine = make_engine();
     let event = past_event(&mut engine, EventKind::Deploy, 2, vec!["alice", "bob"]);
-    let original_t_minus = event.t_minus;
+    let original_fire_time = event.fire_time();
     engine.defer(event.id, &agent("alice"), Duration::minutes(10)).unwrap();
 
     let result = engine.apply_deferral_cascade(event.id).unwrap().unwrap();
-    assert!(result.t_minus > original_t_minus);
+    // A delay moves the event later.
+    assert!(result.fire_time() > original_fire_time);
     // Deferred attendees reset to pending
     assert!(result.attendees.iter().all(|(_, s)| matches!(s, ResponseStatus::Pending)));
 }
