@@ -1,10 +1,13 @@
-use clap::{Parser, Subcommand};
 use chrono::{DateTime, Duration, Utc};
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use t_minus::{AgentId, Engine, EventKind};
 
 #[derive(Parser)]
-#[command(name = "t-minus", about = "T-minus event coordination for multi-agent systems")]
+#[command(
+    name = "t-minus",
+    about = "T-minus event coordination for multi-agent systems"
+)]
 struct Cli {
     /// Database path
     #[arg(long, default_value = "tminus.db")]
@@ -33,10 +36,7 @@ enum Commands {
         payload: String,
     },
     /// Confirm attendance
-    Confirm {
-        event_id: String,
-        agent_id: String,
-    },
+    Confirm { event_id: String, agent_id: String },
     /// Defer with a requested delay
     Defer {
         event_id: String,
@@ -58,9 +58,7 @@ enum Commands {
 #[derive(Subcommand)]
 enum CampaignCommands {
     /// Create a new campaign
-    Create {
-        name: String,
-    },
+    Create { name: String },
     /// Add an event to a campaign
     Add {
         campaign_id: String,
@@ -74,9 +72,7 @@ enum CampaignCommands {
         to_event: String,
     },
     /// Show campaign execution order
-    Order {
-        campaign_id: String,
-    },
+    Order { campaign_id: String },
     /// List all campaigns
     List,
 }
@@ -84,30 +80,47 @@ enum CampaignCommands {
 fn parse_duration(s: &str) -> Result<Duration, String> {
     let s = s.trim();
     if s.ends_with('s') {
-        let secs: i64 = s.trim_end_matches('s').parse().map_err(|_| format!("invalid seconds: {s}"))?;
-        Ok(Duration::seconds(secs))
+        let secs: i64 = s
+            .trim_end_matches('s')
+            .parse()
+            .map_err(|_| format!("invalid seconds: {s}"))?;
+        Duration::try_seconds(secs).ok_or_else(|| format!("too long: {s}"))
     } else if s.ends_with('m') {
-        let mins: i64 = s.trim_end_matches('m').parse().map_err(|_| format!("invalid minutes: {s}"))?;
-        Ok(Duration::minutes(mins))
+        let mins: i64 = s
+            .trim_end_matches('m')
+            .parse()
+            .map_err(|_| format!("invalid minutes: {s}"))?;
+        Duration::try_minutes(mins).ok_or_else(|| format!("too long: {s}"))
     } else if s.ends_with('h') {
-        let hrs: i64 = s.trim_end_matches('h').parse().map_err(|_| format!("invalid hours: {s}"))?;
-        Ok(Duration::hours(hrs))
+        let hrs: i64 = s
+            .trim_end_matches('h')
+            .parse()
+            .map_err(|_| format!("invalid hours: {s}"))?;
+        Duration::try_hours(hrs).ok_or_else(|| format!("too long: {s}"))
     } else if s.ends_with('d') {
-        let days: i64 = s.trim_end_matches('d').parse().map_err(|_| format!("invalid days: {s}"))?;
-        Ok(Duration::days(days))
+        let days: i64 = s
+            .trim_end_matches('d')
+            .parse()
+            .map_err(|_| format!("invalid days: {s}"))?;
+        Duration::try_days(days).ok_or_else(|| format!("too long: {s}"))
     } else {
         // Try as seconds
-        let secs: i64 = s.parse().map_err(|_| format!("invalid duration: {s} (use 60s, 5m, 1h)"))?;
-        Ok(Duration::seconds(secs))
+        let secs: i64 = s
+            .parse()
+            .map_err(|_| format!("invalid duration: {s} (use 60s, 5m, 1h)"))?;
+        Duration::try_seconds(secs).ok_or_else(|| format!("too long: {s}"))
     }
 }
 
 fn parse_time(s: &str) -> Result<DateTime<Utc>, String> {
-    if s.starts_with('+') {
-        let dur = parse_duration(&s[1..])?;
-        Ok(Utc::now() + dur)
+    if let Some(rest) = s.strip_prefix('+') {
+        let dur = parse_duration(rest)?;
+        Utc::now()
+            .checked_add_signed(dur)
+            .ok_or_else(|| format!("time out of range: {s}"))
     } else {
-        s.parse::<DateTime<Utc>>().map_err(|e| format!("invalid time '{s}': {e}"))
+        s.parse::<DateTime<Utc>>()
+            .map_err(|e| format!("invalid time '{s}': {e}"))
     }
 }
 
@@ -127,16 +140,37 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let mut engine = Engine::new(&cli.db)?;
 
     match cli.command {
-        Commands::Schedule { kind, time, quorum, attendees, payload } => {
-                        let kind = kind.parse::<EventKind>().map_err(|e: String| Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)) as Box<dyn std::error::Error>)?;
+        Commands::Schedule {
+            kind,
+            time,
+            quorum,
+            attendees,
+            payload,
+        } => {
+            let kind = kind.parse::<EventKind>().map_err(|e: String| {
+                Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+                    as Box<dyn std::error::Error>
+            })?;
             let scheduled_at = parse_time(&time)?;
             let t_minus = Duration::zero(); // T-minus is the countdown; event fires at scheduled_at - t_minus
             let attendees: Vec<AgentId> = attendees.into_iter().map(AgentId).collect();
             let payload_val: serde_json::Value = serde_json::from_str(&payload)?;
 
-            let event = engine.schedule_event(kind, scheduled_at, t_minus, AgentId("cli".into()), attendees, quorum, payload_val)?;
+            let event = engine.schedule_event(
+                kind,
+                scheduled_at,
+                t_minus,
+                AgentId("cli".into()),
+                attendees,
+                quorum,
+                payload_val,
+            )?;
             println!("✅ Scheduled event {}", event.id);
-            println!("   Kind: {}, Fire at: {}", event.kind, event.fire_time().to_rfc3339());
+            println!(
+                "   Kind: {}, Fire at: {}",
+                event.kind,
+                event.fire_time().to_rfc3339()
+            );
             println!("   Quorum: {}/{}", 0, event.quorum);
         }
         Commands::Confirm { event_id, agent_id } => {
@@ -146,12 +180,19 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             println!("✅ {} confirmed for event {}", agent, event.id);
             println!("   Quorum: {}/{}", event.confirmed_count(), event.quorum);
         }
-        Commands::Defer { event_id, agent_id, duration } => {
+        Commands::Defer {
+            event_id,
+            agent_id,
+            duration,
+        } => {
             let eid = parse_uuid(&event_id)?;
             let agent = AgentId(agent_id);
             let dur = parse_duration(&duration)?;
             let event = engine.defer(eid, &agent, dur)?;
-            println!("⏳ {} deferred by {} for event {}", agent, duration, event.id);
+            println!(
+                "⏳ {} deferred by {} for event {}",
+                agent, duration, event.id
+            );
         }
         Commands::Status => {
             let events = engine.list_events()?;
@@ -164,10 +205,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let status = if remaining <= Duration::zero() {
                     "READY".to_string()
                 } else {
-                    format!("T-{}m{}s", remaining.num_minutes(), (remaining - Duration::minutes(remaining.num_minutes())).num_seconds())
+                    format!(
+                        "T-{}m{}s",
+                        remaining.num_minutes(),
+                        (remaining - Duration::minutes(remaining.num_minutes())).num_seconds()
+                    )
                 };
                 let quorum_bar = format!("{}/{}", event.confirmed_count(), event.quorum);
-                println!("{} {} [{}] quorum:{} attendees:{}",
+                println!(
+                    "{} {} [{}] quorum:{} attendees:{}",
                     status,
                     event.kind,
                     event.id,
@@ -197,20 +243,45 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 let campaign = engine.create_campaign(name)?;
                 println!("✅ Campaign '{}' created: {}", campaign.name, campaign.id);
             }
-            CampaignCommands::Add { campaign_id, kind, time } => {
+            CampaignCommands::Add {
+                campaign_id,
+                kind,
+                time,
+            } => {
                 let cid = parse_uuid(&campaign_id)?;
-                                let event_kind = kind.parse::<EventKind>().map_err(|e: String| Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, e)) as Box<dyn std::error::Error>)?;
+                if engine.get_campaign(cid)?.is_none() {
+                    return Err(t_minus::TMinusError::CampaignNotFound(cid).into());
+                }
+                let event_kind = kind.parse::<EventKind>().map_err(|e: String| {
+                    Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, e))
+                        as Box<dyn std::error::Error>
+                })?;
                 let scheduled_at = parse_time(&time)?;
-                let event = engine.schedule_event(event_kind, scheduled_at, Duration::zero(), AgentId("cli".into()), vec![], 1, serde_json::Value::Null)?;
+                let event = engine.schedule_event(
+                    event_kind,
+                    scheduled_at,
+                    Duration::zero(),
+                    AgentId("cli".into()),
+                    vec![],
+                    0,
+                    serde_json::Value::Null,
+                )?;
                 engine.campaign_add_event(cid, event.id)?;
                 println!("✅ Event {} added to campaign {}", event.id, cid);
             }
-            CampaignCommands::Link { campaign_id, from_event, to_event } => {
+            CampaignCommands::Link {
+                campaign_id,
+                from_event,
+                to_event,
+            } => {
                 let cid = parse_uuid(&campaign_id)?;
                 let from = parse_uuid(&from_event)?;
                 let to = parse_uuid(&to_event)?;
                 engine.campaign_link(cid, from, to)?;
-                println!("✅ Linked {} → {} in campaign {}", from_event, to_event, campaign_id);
+                println!(
+                    "✅ Linked {} → {} in campaign {}",
+                    from_event, to_event, campaign_id
+                );
             }
             CampaignCommands::Order { campaign_id } => {
                 let cid = parse_uuid(&campaign_id)?;
@@ -226,8 +297,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     println!("No campaigns.");
                 }
                 for c in campaigns {
-                    println!("{}: {} ({} events, {} deps)",
-                        c.id, c.name, c.events.len(), c.dependencies.len());
+                    println!(
+                        "{}: {} ({} events, {} deps)",
+                        c.id,
+                        c.name,
+                        c.events.len(),
+                        c.dependencies.len()
+                    );
                 }
             }
         },

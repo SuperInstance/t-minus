@@ -7,6 +7,7 @@ use uuid::Uuid;
 /// Initialize the database schema.
 pub fn init_db(path: &Path) -> Result<Connection, TMinusError> {
     let conn = Connection::open(path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS events (
             id TEXT PRIMARY KEY,
@@ -17,6 +18,10 @@ pub fn init_db(path: &Path) -> Result<Connection, TMinusError> {
             quorum INTEGER NOT NULL,
             payload TEXT NOT NULL,
             attendees TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS outcomes (
+            id TEXT PRIMARY KEY,
+            outcome TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS campaigns (
             id TEXT PRIMARY KEY,
@@ -62,22 +67,53 @@ pub fn load_events(conn: &Connection) -> Result<Vec<TMinusEvent>, TMinusError> {
         let quorum: usize = row.get(5)?;
         let payload_str: String = row.get(6)?;
         let attendees_str: String = row.get(7)?;
-        Ok((id_str, kind_str, scheduled_str, t_minus_secs, organizer_str, quorum, payload_str, attendees_str))
+        Ok((
+            id_str,
+            kind_str,
+            scheduled_str,
+            t_minus_secs,
+            organizer_str,
+            quorum,
+            payload_str,
+            attendees_str,
+        ))
     })?;
 
     let mut events = Vec::new();
     for row in rows {
-        let (id_str, kind_str, scheduled_str, t_minus_secs, organizer_str, quorum, payload_str, attendees_str) = row?;
-        let id: Uuid = id_str.parse().map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
-        let kind: EventKind = kind_str.parse().map_err(|e| TMinusError::InvalidInput(e))?;
-        let scheduled_at: DateTime<Utc> = scheduled_str.parse().map_err(|e| TMinusError::InvalidInput(format!("bad datetime: {e}")))?;
-        let t_minus = Duration::seconds(t_minus_secs);
+        let (
+            id_str,
+            kind_str,
+            scheduled_str,
+            t_minus_secs,
+            organizer_str,
+            quorum,
+            payload_str,
+            attendees_str,
+        ) = row?;
+        let id: Uuid = id_str
+            .parse()
+            .map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
+        let kind: EventKind = kind_str.parse().map_err(TMinusError::InvalidInput)?;
+        let scheduled_at: DateTime<Utc> = scheduled_str
+            .parse()
+            .map_err(|e| TMinusError::InvalidInput(format!("bad datetime: {e}")))?;
+        let t_minus = Duration::try_seconds(t_minus_secs)
+            .filter(|d| scheduled_at.checked_sub_signed(*d).is_some())
+            .ok_or_else(|| TMinusError::InvalidInput(format!("bad t_minus: {t_minus_secs}")))?;
         let organizer = AgentId(organizer_str);
         let payload: serde_json::Value = serde_json::from_str(&payload_str)?;
         let attendees: Vec<(AgentId, ResponseStatus)> = serde_json::from_str(&attendees_str)?;
 
         events.push(TMinusEvent {
-            id, kind, scheduled_at, t_minus, organizer, attendees, quorum, payload,
+            id,
+            kind,
+            scheduled_at,
+            t_minus,
+            organizer,
+            attendees,
+            quorum,
+            payload,
         });
     }
     Ok(events)
@@ -95,7 +131,12 @@ pub fn insert_campaign(conn: &Connection, campaign: &Campaign) -> Result<(), TMi
     let deps_json = serde_json::to_string(&campaign.dependencies)?;
     conn.execute(
         "INSERT OR REPLACE INTO campaigns (id, name, events, dependencies) VALUES (?1, ?2, ?3, ?4)",
-        params![campaign.id.to_string(), campaign.name, events_json, deps_json],
+        params![
+            campaign.id.to_string(),
+            campaign.name,
+            events_json,
+            deps_json
+        ],
     )?;
     Ok(())
 }
@@ -114,10 +155,17 @@ pub fn load_campaigns(conn: &Connection) -> Result<Vec<Campaign>, TMinusError> {
     let mut campaigns = Vec::new();
     for row in rows {
         let (id_str, name, events_str, deps_str) = row?;
-        let id: Uuid = id_str.parse().map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
+        let id: Uuid = id_str
+            .parse()
+            .map_err(|e| TMinusError::InvalidInput(format!("bad uuid: {e}")))?;
         let events: Vec<Uuid> = serde_json::from_str(&events_str)?;
         let dependencies: Vec<(Uuid, Uuid)> = serde_json::from_str(&deps_str)?;
-        campaigns.push(Campaign { id, name, events, dependencies });
+        campaigns.push(Campaign {
+            id,
+            name,
+            events,
+            dependencies,
+        });
     }
     Ok(campaigns)
 }
@@ -126,4 +174,32 @@ pub fn load_campaigns(conn: &Connection) -> Result<Vec<Campaign>, TMinusError> {
 pub fn load_campaign(conn: &Connection, id: Uuid) -> Result<Option<Campaign>, TMinusError> {
     let campaigns = load_campaigns(conn)?;
     Ok(campaigns.into_iter().find(|c| c.id == id))
+}
+
+/// Record how an event ended and remove it from the open events.
+pub fn close_event(conn: &Connection, id: Uuid, outcome: Outcome) -> Result<(), TMinusError> {
+    let text = match outcome {
+        Outcome::Fired => "fired",
+        Outcome::Missed => "missed",
+    };
+    conn.execute(
+        "INSERT OR REPLACE INTO outcomes (id, outcome) VALUES (?1, ?2)",
+        params![id.to_string(), text],
+    )?;
+    delete_event(conn, id)?;
+    Ok(())
+}
+
+/// How an event ended, or `None` if it has not ended or is unknown.
+pub fn load_outcome(conn: &Connection, id: Uuid) -> Result<Option<Outcome>, TMinusError> {
+    let mut stmt = conn.prepare("SELECT outcome FROM outcomes WHERE id = ?1")?;
+    let mut rows = stmt.query(params![id.to_string()])?;
+    let Some(row) = rows.next()? else {
+        return Ok(None);
+    };
+    match row.get::<_, String>(0)?.as_str() {
+        "fired" => Ok(Some(Outcome::Fired)),
+        "missed" => Ok(Some(Outcome::Missed)),
+        other => Err(TMinusError::InvalidInput(format!("bad outcome: {other}"))),
+    }
 }

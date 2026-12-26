@@ -49,7 +49,10 @@ impl std::str::FromStr for EventKind {
             "checkpoint" => Ok(EventKind::Checkpoint),
             "review" => Ok(EventKind::Review),
             "deploy" => Ok(EventKind::Deploy),
-            other => Ok(EventKind::Custom(other.to_string())),
+            _ => {
+                let name = s.strip_prefix("custom:").unwrap_or(s);
+                Ok(EventKind::Custom(name.to_string()))
+            }
         }
     }
 }
@@ -90,7 +93,13 @@ pub struct TMinusEvent {
 impl TMinusEvent {
     /// The effective fire time: scheduled_at minus t_minus.
     pub fn fire_time(&self) -> DateTime<Utc> {
-        self.scheduled_at - self.t_minus
+        self.scheduled_at
+            .checked_sub_signed(self.t_minus)
+            .unwrap_or(if self.t_minus > Duration::zero() {
+                DateTime::<Utc>::MIN_UTC
+            } else {
+                DateTime::<Utc>::MAX_UTC
+            })
     }
 
     /// Whether the event has reached quorum (enough confirmations).
@@ -151,52 +160,58 @@ impl Campaign {
 
     /// Topological sort of events based on dependencies.
     /// Returns Ok(sorted) or Err(cycle) if a dependency cycle exists.
+    /// The events in dependency order. The error lists the events that are in
+    /// or behind a cycle, or dependency endpoints that are not in `events`.
     pub fn execution_order(&self) -> Result<Vec<Uuid>, Vec<Uuid>> {
-        let mut in_degree: std::collections::HashMap<Uuid, usize> = std::collections::HashMap::new();
-        let mut adj: std::collections::HashMap<Uuid, Vec<Uuid>> = std::collections::HashMap::new();
-
-        for id in &self.events {
-            in_degree.insert(*id, 0);
-            adj.insert(*id, Vec::new());
+        let unknown: Vec<Uuid> = self
+            .dependencies
+            .iter()
+            .flat_map(|(from, to)| [*from, *to])
+            .filter(|id| !self.events.contains(id))
+            .collect();
+        if !unknown.is_empty() {
+            return Err(unknown);
         }
 
-        for (from, to) in &self.dependencies {
-            adj.get_mut(from).unwrap().push(*to);
-            *in_degree.entry(*to).or_insert(0) += 1;
-        }
-
-        let mut queue: std::collections::VecDeque<Uuid> = std::collections::VecDeque::new();
-        for (id, &deg) in &in_degree {
-            if deg == 0 {
-                queue.push_back(*id);
-            }
-        }
-
-        let mut sorted = Vec::new();
-        while let Some(id) = queue.pop_front() {
-            sorted.push(id);
-            if let Some(neighbors) = adj.get(&id) {
-                for &next in neighbors {
-                    let deg = in_degree.get_mut(&next).unwrap();
-                    *deg -= 1;
-                    if *deg == 0 {
-                        queue.push_back(next);
-                    }
+        let mut sorted: Vec<Uuid> = Vec::new();
+        let mut done = std::collections::HashSet::new();
+        loop {
+            let before = sorted.len();
+            for id in &self.events {
+                let ready = self
+                    .dependencies
+                    .iter()
+                    .all(|(from, to)| to != id || done.contains(from));
+                if ready && done.insert(*id) {
+                    sorted.push(*id);
                 }
             }
+            if sorted.len() == before {
+                break;
+            }
         }
 
-        if sorted.len() == self.events.len() {
+        let stuck: Vec<Uuid> = self
+            .events
+            .iter()
+            .filter(|e| !done.contains(*e))
+            .copied()
+            .collect();
+        if stuck.is_empty() {
             Ok(sorted)
         } else {
-            // Return events in the cycle (those not in sorted)
-            let cycle: Vec<Uuid> = self.events.iter().filter(|e| !sorted.contains(e)).copied().collect();
-            Err(cycle)
+            Err(stuck)
         }
     }
 }
 
-/// Result of a tick operation — events that were fired or missed.
+/// How a finished event ended. Both are final.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Outcome {
+    Fired,
+    Missed,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TickResult {
     pub fired: Vec<Uuid>,
@@ -210,6 +225,8 @@ pub enum TMinusError {
     EventNotFound(Uuid),
     #[error("campaign not found: {0}")]
     CampaignNotFound(Uuid),
+    #[error("event {0} is closed to this response")]
+    Closed(Uuid),
     #[error("agent {0} not an attendee of event {1}")]
     NotAttendee(AgentId, Uuid),
     #[error("dependency cycle detected: {0:?}")]

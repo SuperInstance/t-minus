@@ -78,7 +78,7 @@ Output:
 
 ### Campaigns (multi-step coordination)
 
-A campaign is a sequence of events with dependencies — event B starts only after event A confirms.
+A campaign is a sequence of events with dependencies — event B fires only after event A has fired. If A is missed or removed, B is missed.
 
 ```bash
 # Create a deployment pipeline campaign
@@ -124,8 +124,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     engine.confirm(event.id, &AgentId("agent-1".into()))?;
     engine.confirm(event.id, &AgentId("agent-2".into()))?;
 
-    // Process: fires events that reached quorum
-    let result = engine.tick(Utc::now())?;
+    // Process events that are due: here, at the fire time
+    let result = engine.tick(event.fire_time())?;
     for id in &result.fired {
         println!("Event {} fired!", id);
     }
@@ -148,12 +148,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 ## Event Lifecycle
 
 ```
-Schedule → Pending → [Confirmed | Deferred | Missed]
-                        ↓                        ↓
-                   Quorum met?              Defer → extend T-minus
-                   ↓       ↓                    ↓
-                 Fire!   Missed              Re-pend
+Schedule → Pending ──(fire time, at a tick)──┬─ quorum ───────→ Fired
+              ↑                              ├─ a delay asked → moved later
+              └──────────────────────────────┘
+                                             └─ otherwise ────→ Missed
 ```
+
+Fired and Missed are final, and each is reported by one tick. `Engine::outcome`
+tells you which. An event nobody ticks stays open. A quorum larger than the
+attendee list is refused; a campaign step added from the CLI needs no
+confirmations.
 
 ## Campaign Execution Order
 
@@ -177,7 +181,7 @@ Events are persisted in SQLite via `rusqlite`. All state survives restarts — s
 # Build
 cargo build
 
-# Run all 28 tests
+# Run the tests
 cargo test
 
 # Run CLI locally
@@ -195,7 +199,7 @@ src/
 └── main.rs      # CLI with clap subcommands
 
 tests/
-└── integration.rs  # 28 integration tests
+└── integration.rs  # integration tests
 ```
 
 ## License
